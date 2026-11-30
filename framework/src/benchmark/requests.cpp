@@ -18,7 +18,6 @@ namespace benchmark {
 
     namespace {
 
-        // NOTE (Ethan): duplicates helpers in runner.cpp until BenchmarkRunner moves over to RunRequestLoop
         bool ValidateResponse(
             const nereid::ModelSpec& spec,
             const inference::ModelInferResponse& response,

@@ -1,39 +1,34 @@
 #pragma once
 
 #include "benchmark/context.h"
+#include "benchmark/desc.h"
 #include "logging/logger.h"
-#include "analysis/stats.h"
 
-#include <string>
-#include <random>
+#include <chrono>
+#include <cstddef>
 
 #include <nlohmann/json.hpp>
-#include <grpcpp/grpcpp.h>
-#include "grpc_service.grpc.pb.h"
-#include "grpc_service.pb.h"
 
 namespace benchmark {
 
-    struct standard_normal_generator {
-        std::mt19937* generator;
-        std::normal_distribution<float> dist;
-    };
-
-
+    // Runs the benchmark described by the context. Each stage runs one BenchmarkThread per client
+    // sequence; the stage ends once every client has finished its sequence.
     class BenchmarkRunner {
         private:
             logging::Logger* logger;
-            BenchmarkContext ctx;
-            standard_normal_generator rand_gen;
-            nlohmann::json* report;
+            const BenchmarkContext* ctx;
+            std::chrono::steady_clock::time_point reference; // report times ("_s") are relative to this
 
-            bool ValidateInferResponse(const nereid::ModelSpec& spec, const inference::ModelInferResponse& response, int batch_size);
-            bool RunBatchTrials(inference::GRPCInferenceService::Stub* stub, const Step& step, analysis::RunningStats& latency_stats, analysis::RunningStats& throughput_stats);
+            bool RunStage(const Run& run, size_t stage_idx, nlohmann::json& stage_json);
 
         public:
-            BenchmarkRunner(logging::Logger* logger, const BenchmarkContext& ctx, nlohmann::json* report);
+            // ctx must outlive the runner
+            BenchmarkRunner(logging::Logger* logger, const BenchmarkContext* ctx, std::chrono::steady_clock::time_point reference);
 
-            bool RunSingleClient(size_t run_idx);
+            // Runs every stage of every run in order, appending one entry per run to runs_json (an array).
+            // Stops at the first stage that doesn't complete and returns false; everything up to and
+            // including that stage is still in runs_json.
+            bool RunAll(nlohmann::json& runs_json);
     };
 
 } // namespace benchmark

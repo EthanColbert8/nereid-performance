@@ -79,4 +79,16 @@ namespace analysis {
         return static_cast<double>(hdr_value_at_percentile(stats.histogram, p));
     }
 
+    int64_t RunningStatsMin(RunningStats stats) {
+        return hdr_min(stats.histogram);
+    }
+
+    int64_t RunningStatsMax(RunningStats stats) {
+        return hdr_max(stats.histogram);
+    }
+
+    int64_t RunningStatsCount(RunningStats stats) {
+        return stats.histogram->total_count;
+    }
+
 } // namespace analysis

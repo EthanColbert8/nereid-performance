@@ -148,6 +148,19 @@ namespace benchmark {
         auto channel = grpc::CreateChannel(context.server_address, grpc::InsecureChannelCredentials());
         auto stub = inference::GRPCInferenceService::NewStub(channel);
 
+        // Server name/version only go into the report, so failing to get them isn't fatal
+        grpc::ClientContext server_metadata_context;
+        inference::ServerMetadataRequest server_metadata_request;
+        inference::ServerMetadataResponse server_metadata_response;
+        const grpc::Status server_metadata_status = stub->ServerMetadata(&server_metadata_context, server_metadata_request, &server_metadata_response);
+        if (server_metadata_status.ok()) {
+            context.server_name = server_metadata_response.name();
+            context.server_version = server_metadata_response.version();
+        }
+        else {
+            logger.warning("failed to fetch server metadata: %s", server_metadata_status.error_message().c_str());
+        }
+
         // TODO (Ethan): discover models on server if not configured
         if (args.model_specs.size() < 1) {
             logger.error("no models found in run configuration");

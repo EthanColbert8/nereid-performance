@@ -26,8 +26,8 @@ namespace process {
         // Just gets us valid metrics on first loop iteration, can be skipped
         PollProcessCpuMetrics(context.server_pid, prev_sample, cpu_metrics);
 
-        metrics.start = std::chrono::steady_clock::now();
-        metrics.wall_start = std::chrono::system_clock::now();
+        metrics.start = context.start;
+        metrics.wall_start = context.wall_start;
 
         auto next_tick = std::chrono::steady_clock::now();
         while (!stop.load()) {

@@ -24,5 +24,8 @@ namespace analysis {
     double RunningStatsStdDev(RunningStats stats);
     double RunningStatsStdErr(RunningStats stats);
     double RunningStatsPercentile(RunningStats stats, double p);
+    int64_t RunningStatsMin(RunningStats stats);
+    int64_t RunningStatsMax(RunningStats stats);
+    int64_t RunningStatsCount(RunningStats stats);
 
 } // namespace analysis

@@ -16,7 +16,6 @@
 namespace config {
 
     constexpr const char* const DEFAULT_OUTPUT_PATH = "nereid_benchmark_summary.json";
-    constexpr const char* const DEFAULT_HARDWARE_OUTPUT_PATH = "nereid_hardware_util.json";
     constexpr const char* const DEFAULT_SERVER_BINARY_PATH = "./nereid-server";
     constexpr const char* const DEFAULT_SERVER_LOG_PATH = "/dev/null";
     constexpr const char* const DEFAULT_SERVER_ADDRESS = "localhost";
@@ -38,13 +37,7 @@ namespace config {
         std::string output_path;
         auto* out_opt = app.add_option(
             "-o,--out", output_path,
-            "path to write output summary (default: " +  std::string(DEFAULT_OUTPUT_PATH) + ")"
-        );
-
-        std::string hardware_metrics_output_path;
-        auto* hw_out_opt = app.add_option(
-            "--hw-out", hardware_metrics_output_path,
-            "path to write hardware metrics output (default: " + std::string(DEFAULT_HARDWARE_OUTPUT_PATH) + ")"
+            "path to write the benchmark report, including hardware metrics (default: " +  std::string(DEFAULT_OUTPUT_PATH) + ")"
         );
 
         std::string server_binary_path;
@@ -96,7 +89,6 @@ namespace config {
         if (config_opt->count()) { args.config_path = config_path; }
         if (log_opt->count()) { args.log_path = log_path; }
         if (out_opt->count()) { args.output_path = output_path; }
-        if (hw_out_opt->count()) { args.hardware_metrics_output_path = hardware_metrics_output_path; }
         if (server_binary_opt->count()) { args.server_binary_path = server_binary_path; }
         if (server_log_opt->count()) { args.server_log_path = server_log_path; }
         if (address_opt->count()) { args.server_address = server_address; }
@@ -134,7 +126,6 @@ namespace config {
 
         // Start with default options, then apply config file and CLI options
         s.output_path = DEFAULT_OUTPUT_PATH;
-        s.hardware_metrics_output_path = DEFAULT_HARDWARE_OUTPUT_PATH;
         s.server_binary_path = DEFAULT_SERVER_BINARY_PATH;
         s.server_log_path = DEFAULT_SERVER_LOG_PATH;
         s.server_address = DEFAULT_SERVER_ADDRESS;
@@ -147,7 +138,6 @@ namespace config {
         s.verbose = false;
 
         if (config_args.cli_args.output_path) { s.output_path = config_args.cli_args.output_path.value(); }
-        if (config_args.cli_args.hardware_metrics_output_path) { s.hardware_metrics_output_path = config_args.cli_args.hardware_metrics_output_path.value(); }
         if (config_args.cli_args.server_binary_path) { s.server_binary_path = config_args.cli_args.server_binary_path.value(); }
         if (config_args.cli_args.server_log_path) { s.server_log_path = config_args.cli_args.server_log_path.value(); }
         if (config_args.cli_args.server_address) { s.server_address = config_args.cli_args.server_address.value(); }
@@ -162,7 +152,6 @@ namespace config {
         if (config_args.runs) { s.runs = config_args.runs.value(); }
 
         if (cli_args.output_path) { s.output_path = cli_args.output_path.value(); }
-        if (cli_args.hardware_metrics_output_path) { s.hardware_metrics_output_path = cli_args.hardware_metrics_output_path.value(); }
         if (cli_args.server_binary_path) { s.server_binary_path = cli_args.server_binary_path.value(); }
         if (cli_args.server_log_path) { s.server_log_path = cli_args.server_log_path.value(); }
         if (cli_args.server_address) { s.server_address = cli_args.server_address.value(); }

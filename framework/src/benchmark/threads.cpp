@@ -178,6 +178,12 @@ namespace benchmark {
             utils::FormatTimestamp(timestamp, sizeof(timestamp));
             result.start_timestamp = timestamp;
 
+            logger->debug(
+                "client %zu: starting step %zu (model \"%s\", batch size %d, %s %d)",
+                client_id, step_idx, step.model_name.c_str(), step.batch_size,
+                StopConditionTypeToString(step.stop_condition), step.stop_value
+            );
+
             auto hook = [this](std::chrono::steady_clock::time_point) {
                 return !abort->load(std::memory_order_relaxed);
             };
