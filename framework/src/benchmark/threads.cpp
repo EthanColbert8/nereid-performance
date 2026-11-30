@@ -178,6 +178,8 @@ namespace benchmark {
             utils::FormatTimestamp(timestamp, sizeof(timestamp));
             result.start_timestamp = timestamp;
 
+            // NOTE (Ethan): this won't ever cause thread contention if running at a log level higher
+            // than DEBUG, since the logger only locks its mutex if the log is actually written.
             logger->debug(
                 "client %zu: starting step %zu (model \"%s\", batch size %d, %s %d)",
                 client_id, step_idx, step.model_name.c_str(), step.batch_size,
