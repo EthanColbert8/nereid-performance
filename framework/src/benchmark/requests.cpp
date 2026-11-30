@@ -4,6 +4,7 @@
 #include "logging/logger.h"
 #include "nereid/model.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,20 @@
 namespace benchmark {
 
     namespace {
+
+        // Input pools: with P random tensors per input and N inputs, there are P^N distinct requests
+        // (16 tensors and ParticleNet's 6 inputs give ~16.8 million). Pools are capped by a memory
+        // budget so large batches or inputs don't use too much memory.
+        constexpr size_t MAX_INPUT_POOL_SIZE = 16;
+        constexpr size_t MIN_INPUT_POOL_SIZE = 2;
+        constexpr size_t INPUT_POOL_BUDGET_BYTES = 64 * 1024 * 1024; // per client, all inputs together
+
+        size_t InputPoolSize(size_t request_bytes) {
+            if (request_bytes == 0) { return MAX_INPUT_POOL_SIZE; }
+
+            const size_t fits_in_budget = INPUT_POOL_BUDGET_BYTES / request_bytes;
+            return std::min(MAX_INPUT_POOL_SIZE, std::max(MIN_INPUT_POOL_SIZE, fits_in_budget));
+        }
 
         bool ValidateResponse(
             const nereid::ModelSpec& spec,
@@ -86,9 +101,10 @@ namespace benchmark {
             request.set_model_version(spec.version);
         }
 
-        // Pre-allocating all the input buffers
-        std::vector<std::vector<float>> input_buffers;
-        input_buffers.reserve(spec.inputs.size());
+        // Number of floats in each input tensor (including the batch dimension)
+        std::vector<size_t> element_counts;
+        element_counts.reserve(spec.inputs.size());
+        size_t request_bytes = 0;
 
         for (size_t i = 0; i < spec.inputs.size(); i++) {
             const nereid::TensorSpec& input_spec = spec.inputs[i];
@@ -104,7 +120,8 @@ namespace benchmark {
                 element_count *= static_cast<size_t>(input_spec.shape[j]);
             }
 
-            input_buffers.emplace_back(element_count);
+            element_counts.push_back(element_count);
+            request_bytes += element_count * sizeof(float);
         }
 
         for (size_t i = 0; i < spec.outputs.size(); i++) {
@@ -112,8 +129,26 @@ namespace benchmark {
             output->set_name(spec.outputs[i].name);
         }
 
-        inference::ModelInferResponse response;
+        // Each input gets its own pool of random tensors, generated once here (outside the timed loop).
+        // Every request picks one tensor from each pool at random.
+        const size_t pool_size = InputPoolSize(request_bytes);
+        std::vector<std::vector<float>> input_pools(spec.inputs.size()); // input i, tensor j starts at j * element_counts[i]
         std::normal_distribution<float> dist(0.0f, 1.0f);
+
+        for (size_t i = 0; i < spec.inputs.size(); i++) {
+            input_pools[i].resize(pool_size * element_counts[i]);
+            for (float& value : input_pools[i]) { value = dist(rng); }
+        }
+
+        logger->debug(
+            "model \"%s\", batch size %d: %zu random tensors per input (%.1f MB of input pools)",
+            spec.name.c_str(), batch_size, pool_size, static_cast<double>(pool_size * request_bytes) / (1024.0 * 1024.0)
+        );
+
+        std::uniform_int_distribution<size_t> pick(0, pool_size - 1);
+        std::vector<const float*> chosen(spec.inputs.size());
+
+        inference::ModelInferResponse response;
 
         const auto loop_start = std::chrono::steady_clock::now();
         const auto deadline = loop_start + std::chrono::seconds(step.stop_value);
@@ -130,15 +165,15 @@ namespace benchmark {
             // ClientContext is single-use for some reason...
             grpc::ClientContext infer_context;
 
-            for (auto& buffer : input_buffers) {
-                for (float& value : buffer) { value = dist(rng); }
+            for (size_t i = 0; i < input_pools.size(); i++) {
+                chosen[i] = input_pools[i].data() + pick(rng) * element_counts[i];
             }
 
             const auto start_time = std::chrono::steady_clock::now();
 
             // Include input preparation for RPC call in the timing
-            for (const auto& buffer : input_buffers) {
-                request.add_raw_input_contents(buffer.data(), buffer.size() * sizeof(float));
+            for (size_t i = 0; i < chosen.size(); i++) {
+                request.add_raw_input_contents(chosen[i], element_counts[i] * sizeof(float));
             }
 
             grpc::Status infer_status = stub->ModelInfer(&infer_context, request, &response);

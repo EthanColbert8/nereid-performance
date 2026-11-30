@@ -29,6 +29,8 @@ namespace benchmark {
 
     // Sends inference requests for one step until its stop condition is met or the hook
     // asks to stop. Latencies are recorded into latency_stats in microseconds.
+    // Before the loop starts, each input gets a pool of random tensors; every request then picks
+    // one tensor from each input's pool at random, so exact repeats of a request are rare.
     //   NUM_TRIALS: stop after step.stop_value requests
     //   TIME:       stop after step.stop_value seconds
     //   SIGNAL:     not yet implemented (rejected as an error)
