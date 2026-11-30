@@ -12,7 +12,7 @@
 namespace benchmark {
 
     bool ValidateRunDefinitions(const std::vector<Run>& runs, logging::Logger& logger) {
-        bool ok = true;
+        bool ok = true; // we won't return immediately at the first error, instead we'll log all of them
 
         if (runs.empty()) {
             logger.error("no benchmark runs were defined");
@@ -93,7 +93,7 @@ namespace benchmark {
     }
 
     bool ValidateRunModels(const BenchmarkContext& ctx, logging::Logger& logger) {
-        bool ok = true;
+        bool ok = true; // we won't return immediately at the first error, instead we'll log all of them
 
         for (const Run& run : ctx.runs) {
             for (size_t stage_idx = 0; stage_idx < run.stages.size(); stage_idx++) {
