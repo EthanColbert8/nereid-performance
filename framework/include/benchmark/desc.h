@@ -43,4 +43,13 @@ namespace benchmark {
         throw std::runtime_error("invalid stop condition type: " + stop_cond);
     }
 
+    inline const char* StopConditionTypeToString(StopConditionType stop_cond) {
+        switch (stop_cond) {
+            case StopConditionType::TIME: return "TIME";
+            case StopConditionType::NUM_TRIALS: return "NUM_TRIALS";
+            case StopConditionType::SIGNAL: return "SIGNAL";
+        }
+        return "UNKNOWN";
+    }
+
 } // namespace benchmark

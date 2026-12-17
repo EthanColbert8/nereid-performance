@@ -26,6 +26,10 @@ namespace process {
     struct HardwareMetricsContext {
         std::chrono::milliseconds interval;
         pid_t server_pid;
+
+        // Reference time for elapsed_sec, shared with the benchmark report so the two line up
+        std::chrono::steady_clock::time_point start;
+        std::chrono::system_clock::time_point wall_start;
     };
 
     void ScrapeHardwareMetrics(std::atomic_bool& stop, const HardwareMetricsContext& context, HardwareMetrics& metrics);

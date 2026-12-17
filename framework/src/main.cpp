@@ -5,8 +5,12 @@
 #include "nereid/service.h"
 #include "benchmark/context.h"
 #include "benchmark/runner.h"
+#include "benchmark/validate.h"
+#include "benchmark/report.h"
+#include "utils/timestamp.h"
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +45,12 @@ int main(int argc, char* argv[]) {
     config::LoadProgramSettings(settings, argc, argv);
 
     logging::Logger logger(settings.log_file, settings.verbose ? logging::LogLevel::DEBUG : logging::LogLevel::INFO, LOG_BUFFER_SIZE_BYTES);
+
+    // Catch config problems before launching or waiting for a server
+    if (!benchmark::ValidateRunDefinitions(settings.runs, logger)) {
+        logger.error("invalid benchmark run configuration, exiting");
+        return EXIT_FAILURE;
+    }
 
     benchmark::BenchmarkContext ctx;
     nlohmann::json report = nlohmann::json::object();
@@ -85,10 +95,24 @@ int main(int argc, char* argv[]) {
         return EXIT_FAILURE;
     }
 
+    if (!benchmark::ValidateRunModels(ctx, logger)) {
+        process::StopServer(server, logger);
+        return EXIT_FAILURE;
+    }
+
+    // Every time in the report ("_s" fields, and the hardware metrics' elapsed_sec) is relative to this
+    const auto reference_time = std::chrono::steady_clock::now();
+    const auto reference_wall_time = std::chrono::system_clock::now();
+
+    char reference_timestamp[32];
+    utils::FormatTimestamp(reference_timestamp, sizeof(reference_timestamp), reference_wall_time);
+
     // Collect hardware metrics for server process
     if (server.pid > 0) { // NOTE (Ethan): this condition will change when we allow a PID to be passed in
         hardware_metrics_context.interval = std::chrono::milliseconds(250); // TODO (Ethan): make this configurable
         hardware_metrics_context.server_pid = server.pid;
+        hardware_metrics_context.start = reference_time;
+        hardware_metrics_context.wall_start = reference_wall_time;
 
         logger.info("Collecting hardware metrics for server process (PID %d)", server.pid);
 
@@ -101,31 +125,37 @@ int main(int argc, char* argv[]) {
         hardware_metrics_running = true;
     }
 
-    benchmark::BenchmarkRunner runner(&logger, ctx, &report);
+    report["start_time"] = std::string(reference_timestamp);
+    report["server"] = benchmark::BuildServerReport(ctx);
+    report["models"] = benchmark::BuildModelsReport(ctx);
+    report["runs"] = nlohmann::json::array();
+
+    benchmark::BenchmarkRunner runner(&logger, &ctx, reference_time);
 
     logger.info("Beginning benchmark");
-    if (!runner.RunSingleClient(0)) {
-        process::StopServer(server, logger);
-        return EXIT_FAILURE;
-    }
+    const bool benchmark_ok = runner.RunAll(report["runs"]);
+    report["status"] = benchmark_ok ? "completed" : "failed";
 
+    // Always stop the metrics thread and write the report, so a failure late in a long benchmark
+    // doesn't throw away the stages that did complete
     if (hardware_metrics_running) {
         stop_hardware_metrics.store(true);
         hardware_metrics_thread.join();
         hardware_metrics_running = false;
 
-        nlohmann::json hardware_metrics_report = process::GenerateHardwareMetricsReport(hardware_metrics, logger);
-        if (WriteReport(settings.hardware_metrics_output_path.c_str(), hardware_metrics_report, logger)) {
-            logger.info("Hardware metrics report written to \"%s\"", settings.hardware_metrics_output_path.c_str());
+        report["hardware_metrics"] = process::GenerateHardwareMetricsReport(hardware_metrics, logger);
+    }
+
+    const bool report_ok = WriteReport(settings.output_path.c_str(), report, logger);
+    if (report_ok) {
+        if (benchmark_ok) {
+            logger.info("Benchmark finished. Report written to \"%s\"", settings.output_path.c_str());
+        }
+        else {
+            logger.error("Benchmark failed. Partial report written to \"%s\"", settings.output_path.c_str());
         }
     }
 
-    if (!WriteReport(settings.output_path.c_str(), report, logger)) {
-        process::StopServer(server, logger);
-        return EXIT_FAILURE;
-    }
-
-    logger.info("Benchmark finshed. Report written to \"%s\"", settings.output_path.c_str());
     process::StopServer(server, logger);
-    return EXIT_SUCCESS;
+    return (benchmark_ok && report_ok) ? EXIT_SUCCESS : EXIT_FAILURE;
 }

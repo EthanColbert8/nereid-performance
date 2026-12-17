@@ -1,248 +1,144 @@
 #include "benchmark/runner.h"
 #include "benchmark/context.h"
-#include "nereid/model.h"
-#include "analysis/stats.h"
+#include "benchmark/desc.h"
+#include "benchmark/report.h"
+#include "benchmark/threads.h"
 #include "logging/logger.h"
 #include "utils/timestamp.h"
 
+#include <atomic>
 #include <chrono>
-#include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <signal.h>
+#include <memory>
 #include <string>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <unistd.h>
 #include <vector>
-// #include <random>
 
 #include <nlohmann/json.hpp>
-#include <grpcpp/grpcpp.h>
-#include "grpc_service.grpc.pb.h"
-#include "grpc_service.pb.h"
 
 namespace benchmark {
 
-    struct request_tensor_buffer_f32 {
-        float* data;
-        size_t count;
-        // std::vector<int64_t> shape;
-    };
+    BenchmarkRunner::BenchmarkRunner(logging::Logger* logger, const BenchmarkContext* ctx, std::chrono::steady_clock::time_point reference)
+        : logger(logger), ctx(ctx), reference(reference) {}
 
-    void FillRandomFloatsStandardNormal(request_tensor_buffer_f32 buffer, standard_normal_generator& rand_gen) {
-        for (size_t i = 0; i < buffer.count; i++) {
-            buffer.data[i] = rand_gen.dist(*(rand_gen.generator));
-        }
-    }
-
-    BenchmarkRunner::BenchmarkRunner(logging::Logger* logger, const BenchmarkContext& ctx, nlohmann::json* report)
-        : logger(logger), ctx(ctx), rand_gen{new std::mt19937(std::random_device{}()), std::normal_distribution<float>(0.0, 1.0)}, report(report) {}
-
-    bool BenchmarkRunner::ValidateInferResponse(const nereid::ModelSpec& spec, const inference::ModelInferResponse& response, int batch_size) {
-        if (response.outputs_size() != static_cast<int>(spec.outputs.size())) {
-            logger->error("unexpected output count for model \"%s\": expected %zu, got %d", spec.name.c_str(), spec.outputs.size(), response.outputs_size());
-            return false;
+    bool BenchmarkRunner::RunAll(nlohmann::json& runs_json) {
+        if (!runs_json.is_array()) {
+            runs_json = nlohmann::json::array();
         }
 
-        for (int i = 0; i < response.outputs_size(); i++) {
-            const auto& output = response.outputs(i);
-            if (output.name() != spec.outputs[i].name) {
-                logger->error(
-                    "unexpected output tensor name for model \"%s\": expected \"%s\", got \"%s\"",
-                    spec.name.c_str(), spec.outputs[i].name.c_str(), output.name().c_str()
-                );
-                return false;
-            }
+        for (const Run& run : ctx->runs) {
+            logger->info("Starting run \"%s\" (%zu stage(s))", run.name.c_str(), run.stages.size());
 
-            if (output.shape_size() > 0 && output.shape(0) != batch_size) {
-                logger->error("unexpected output batch dimension for model \"%s\": expected %d, got %d", spec.name.c_str(), batch_size, output.shape(0));
-                return false;
-            }
-        }
+            nlohmann::json run_json = nlohmann::json::object();
+            run_json["name"] = run.name;
+            run_json["stages"] = nlohmann::json::array();
 
-        return true;
-    }
+            for (size_t stage_idx = 0; stage_idx < run.stages.size(); stage_idx++) {
+                nlohmann::json stage_json;
+                const bool ok = RunStage(run, stage_idx, stage_json);
+                run_json["stages"].push_back(stage_json);
 
-    bool BenchmarkRunner::RunBatchTrials(
-        inference::GRPCInferenceService::Stub* stub,
-        const Step& step,
-        analysis::RunningStats& latency_stats,
-        analysis::RunningStats& throughput_stats
-    ) {
-        if (step.stop_condition != StopConditionType::NUM_TRIALS) {
-            logger->error("only NUM_TRIALS stop condition is currently supported");
-            return false;
-        }
-        int num_trials = step.stop_value;
-        int batch_size = step.batch_size;
-        nereid::ModelSpec spec = ctx.model_directory[step.model_name];
-
-        inference::ModelInferRequest request;
-        request.set_model_name(spec.name);
-        if (!spec.version.empty()) {
-            request.set_model_version(spec.version);
-        }
-
-        // Pre-allocating all the input buffers
-        std::vector<request_tensor_buffer_f32> input_buffers;
-        input_buffers.reserve(spec.inputs.size());
-
-        for (size_t i = 0; i < spec.inputs.size(); i++) {
-            const nereid::TensorSpec& input_spec = spec.inputs[i];
-            
-            auto* input = request.add_inputs();
-            input->set_name(input_spec.name);
-            input->set_datatype(nereid::DtypeToString(input_spec.dtype));
-            
-            size_t element_count = batch_size;
-            input->add_shape(batch_size);
-            for (size_t j = 0; j < input_spec.shape.size(); j++) {
-                input->add_shape(input_spec.shape[j]);
-                element_count *= static_cast<size_t>(input_spec.shape[j]);
-            }
-
-            float* buffer = new float[element_count];
-            input_buffers.push_back({buffer, element_count});
-        }
-
-        for (size_t i = 0; i < spec.outputs.size(); i++) {
-            auto* output = request.add_outputs();
-            output->set_name(spec.outputs[i].name);
-        }
-
-        inference::ModelInferResponse response;
-
-        // the tight loop around running inference trials
-        for (int trial = 0; trial < num_trials; trial++) {
-            request.clear_raw_input_contents();
-
-            // ClientContext is single-use for some reason...
-            grpc::ClientContext infer_context;
-
-            for (size_t i = 0; i < input_buffers.size(); i++) {
-                FillRandomFloatsStandardNormal(input_buffers[i], rand_gen);
-            }
-
-            const auto start_time = std::chrono::steady_clock::now();
-
-            // Include input preparation for RPC call in the timing
-            for (size_t i = 0; i < input_buffers.size(); i++) {
-                request.add_raw_input_contents(input_buffers[i].data, input_buffers[i].count * sizeof(float));
-            }
-
-            grpc::Status infer_status = stub->ModelInfer(&infer_context, request, &response);
-
-            if (!infer_status.ok()) {
-                logger->error(
-                    "inference failed for model \"%s\". Error code: %d, message: %s",
-                    spec.name.c_str(), infer_status.error_code(), infer_status.error_message().c_str()
-                );
-                return false;
-            }
-
-            const auto end_time = std::chrono::steady_clock::now();
-
-            if (!ValidateInferResponse(spec, response, batch_size)) { return false; }
-
-            double latency_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
-            double throughput = static_cast<double>(batch_size) / (latency_ms / 1000.0);
-
-            analysis::RunningStatsPush(latency_stats, latency_ms);
-            analysis::RunningStatsPush(throughput_stats, throughput);
-        }
-
-        // clean up the buffers we allocated
-        for (int i = 0; i < input_buffers.size(); i++) {
-            delete[] input_buffers[i].data;
-        }
-
-        return true;
-    }
-
-    bool BenchmarkRunner::RunSingleClient(size_t run_idx) {
-        if (run_idx >= ctx.runs.size()) {
-            logger->error("run index %zu is out of bounds for runs size %zu", run_idx, ctx.runs.size());
-            return false;
-        }
-        Run& run = ctx.runs[run_idx];
-
-        // NOTE (Ethan): is this the right place for this check? -- should use constructor probably
-        if (report == nullptr) {
-            logger->error("report output pointer is null");
-            return false;
-        }
-
-        auto channel = grpc::CreateChannel(ctx.server_address, grpc::InsecureChannelCredentials());
-        auto stub = inference::GRPCInferenceService::NewStub(channel);
-
-        grpc::ClientContext server_metadata_context;
-        inference::ServerMetadataRequest server_metadata_request;
-        inference::ServerMetadataResponse server_metadata_response;
-        grpc::Status server_metadata_status = stub->ServerMetadata(&server_metadata_context, server_metadata_request, &server_metadata_response);
-        if (!server_metadata_status.ok()) {
-            logger->error("failed to fetch server metadata: %s", server_metadata_status.error_message().c_str());
-            return false;
-        }
-
-        analysis::RunningStats latency_stats;
-        analysis::RunningStats throughput_stats;
-        analysis::RunningStatsInit(latency_stats);
-        analysis::RunningStatsInit(throughput_stats);
-
-        nlohmann::json stages_json = nlohmann::json::array();
-
-        for (size_t stage_idx = 0; stage_idx < run.stages.size(); stage_idx++) {
-            Stage& stage = run.stages[stage_idx];
-
-            if (stage.client_sequences.size() != 1) {
-                logger->error("only one client sequence is currently supported per stage");
-                return false;
-            }
-            Sequence& sequence = stage.client_sequences[0];
-
-            nlohmann::json steps_json = nlohmann::json::array();
-
-            for (size_t step_idx = 0; step_idx < sequence.steps.size(); step_idx++) {
-                Step& step = sequence.steps[step_idx];
-
-                nlohmann::json step_json = nlohmann::json::object();
-                step_json["model_name"] = step.model_name;
-                // step_json["model_platform"] = step.model_spec.platform; // incorrect, need to grab from map
-                step_json["batch_size"] = step.batch_size;
-                step_json["num_trials"] = step.stop_value; // TODO (Ethan): interpret the stop condition type correctly
-
-                char start_time[32];
-                utils::FormatTimestamp(start_time, sizeof(start_time));
-
-                if (!RunBatchTrials(stub.get(), step, latency_stats, throughput_stats)) {
+                if (!ok) {
+                    run_json["status"] = "failed";
+                    runs_json.push_back(run_json);
                     return false;
                 }
-
-                step_json["start_time"] = std::string(start_time);
-                step_json["latency_ms"] = analysis::RunningStatsMean(latency_stats);
-                step_json["latency_ms_std"] = analysis::RunningStatsStdDev(latency_stats);
-                step_json["latency_ms_stderr"] = analysis::RunningStatsStdErr(latency_stats);
-                step_json["throughput_persec"] = analysis::RunningStatsMean(throughput_stats);
-                step_json["throughput_persec_std"] = analysis::RunningStatsStdDev(throughput_stats);
-                step_json["throughput_persec_stderr"] = analysis::RunningStatsStdErr(throughput_stats);
-                steps_json.push_back(step_json);
-
-                analysis::RunningStatsClear(latency_stats);
-                analysis::RunningStatsClear(throughput_stats);
             }
 
-            stages_json.push_back(steps_json);
+            run_json["status"] = "completed";
+            runs_json.push_back(run_json);
         }
 
-        analysis::RunningStatsDestroy(latency_stats);
-        analysis::RunningStatsDestroy(throughput_stats);
-
-        (*report)[run.name] = stages_json;
         return true;
+    }
+
+    bool BenchmarkRunner::RunStage(const Run& run, size_t stage_idx, nlohmann::json& stage_json) {
+        const Stage& stage = run.stages[stage_idx];
+        const size_t num_clients = stage.client_sequences.size();
+
+        logger->info("Run \"%s\", stage %zu: starting %zu client(s)", run.name.c_str(), stage_idx, num_clients);
+
+        std::atomic<bool> abort(false);
+        StartGate gate(num_clients);
+        std::vector<std::unique_ptr<BenchmarkThread>> threads;
+        threads.reserve(num_clients);
+
+        StageTiming timing;
+        char start_time[32];
+        utils::FormatTimestamp(start_time, sizeof(start_time));
+        timing.start_time = start_time;
+        timing.start = std::chrono::steady_clock::now();
+
+        size_t num_started = 0;
+        for (size_t client_id = 0; client_id < num_clients; client_id++) {
+            threads.push_back(std::make_unique<BenchmarkThread>(client_id, ctx, &stage.client_sequences[client_id], &gate, &abort, logger));
+
+            if (!threads.back()->Start()) {
+                // The clients already started would wait at the gate forever for this one
+                abort.store(true);
+                gate.Release();
+                break;
+            }
+            num_started++;
+        }
+
+        for (auto& thread : threads) {
+            thread->Join();
+        }
+        timing.end = std::chrono::steady_clock::now();
+
+        // Threads are joined, so their results are safe to read
+        bool completed = true;
+        std::vector<ClientOutcome> outcomes(num_clients);
+
+        for (size_t client_id = 0; client_id < num_clients; client_id++) {
+            ClientOutcome& outcome = outcomes[client_id];
+            outcome.client_id = client_id;
+            outcome.sequence = &stage.client_sequences[client_id];
+
+            if (client_id >= num_started) {
+                outcome.status = ClientStatus::NOT_STARTED;
+                completed = false;
+                continue;
+            }
+
+            const BenchmarkThread& thread = *threads[client_id];
+            outcome.results = &thread.Results();
+
+            if (thread.Failed()) {
+                outcome.status = ClientStatus::FAILED;
+                completed = false;
+            }
+            else if (thread.StoppedEarly()) {
+                outcome.status = ClientStatus::STOPPED_EARLY;
+                completed = false;
+            }
+            else {
+                outcome.status = ClientStatus::COMPLETED;
+            }
+        }
+
+        // Must happen before `threads` goes out of scope, since outcomes point into it
+        stage_json = BuildStageReport(stage_idx, completed, outcomes, timing, reference, *logger);
+
+        const double elapsed_s = std::chrono::duration<double>(timing.end - timing.start).count();
+        if (completed) {
+            logger->info("Run \"%s\", stage %zu: completed in %.1f s", run.name.c_str(), stage_idx, elapsed_s);
+        }
+        else {
+            std::string failed_clients;
+            for (const ClientOutcome& outcome : outcomes) {
+                if (outcome.status == ClientStatus::FAILED || outcome.status == ClientStatus::NOT_STARTED) {
+                    if (!failed_clients.empty()) { failed_clients += ", "; }
+                    failed_clients += std::to_string(outcome.client_id);
+                }
+            }
+            logger->error(
+                "Run \"%s\", stage %zu: failed after %.1f s (failed client(s): %s); stopping the benchmark",
+                run.name.c_str(), stage_idx, elapsed_s, failed_clients.c_str()
+            );
+        }
+
+        return completed;
     }
 
 } // namespace benchmark

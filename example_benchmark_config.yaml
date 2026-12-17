@@ -79,3 +79,34 @@ runs:
             batch_size: 256
             stop_value: 100
             stop_condition: "NUM_TRIALS"
+
+  # A multi-client scan: the same batch-size sweep with 1, 2 and 4 concurrent clients.
+  # Each stage's clients start together and run their sequences in parallel; the next stage
+  # starts once every client has finished. TIME steps (stop_value in seconds) keep clients
+  # running the same step at the same time, which NUM_TRIALS steps don't guarantee.
+  #
+  # `&batch_sweep` names the first sequence (a standard YAML anchor) and `*batch_sweep`
+  # repeats it, so identical clients don't have to be written out again.
+  - name: "MultiClientScan"
+    stages:
+      - client_sequences:
+        - &batch_sweep
+          steps:
+            - model_name: "particlenet_AK4"
+              batch_size: 8
+              stop_value: 5
+              stop_condition: "TIME"
+
+            - model_name: "particlenet_AK4"
+              batch_size: 32
+              stop_value: 5
+              stop_condition: "TIME"
+
+            - model_name: "particlenet_AK4"
+              batch_size: 128
+              stop_value: 5
+              stop_condition: "TIME"
+
+      - client_sequences: [*batch_sweep, *batch_sweep]
+
+      - client_sequences: [*batch_sweep, *batch_sweep, *batch_sweep, *batch_sweep]

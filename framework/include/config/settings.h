@@ -19,7 +19,6 @@ namespace config {
         std::optional<std::string> log_path;
 
         std::optional<std::string> output_path;
-        std::optional<std::string> hardware_metrics_output_path;
 
         std::optional<std::string> server_binary_path;
         std::optional<std::string> server_log_path;
@@ -53,7 +52,6 @@ namespace config {
         pid_t server_pid;
 
         std::string output_path;
-        std::string hardware_metrics_output_path;
 
         std::vector<nereid::ModelSpec> model_specs;
         // std::vector<int> batch_sizes;
@@ -103,7 +101,7 @@ namespace YAML {
         static bool decode(const Node& node, benchmark::Step& s) {
             s.model_name = node["model_name"].as<std::string>();
             s.batch_size = node["batch_size"].as<int>();
-            s.stop_value = node["num_trials"].as<int>();
+            s.stop_value = node["stop_value"].as<int>();
             s.stop_condition = benchmark::StringToStopConditionType_throws(node["stop_condition"].as<std::string>());
             return true;
         }
@@ -143,9 +141,6 @@ namespace YAML {
             
             if (node["output_path"]) {
                 a.output_path = node["output_path"].as<std::string>();
-            }
-            if (node["hardware_metrics_output_path"]) {
-                a.hardware_metrics_output_path = node["hardware_metrics_output_path"].as<std::string>();
             }
 
             if (node["server_binary_path"]) {

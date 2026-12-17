@@ -14,4 +14,5 @@
 [x] Start thinking about benchmark configuration via YAML
 [ ] Default to running all loaded models with non-ambiguous input shapes
 [ ] Gather GPU hardware information - GPU model, preferably live metrics...
-[ ] Multi-client scans that run in threads
+[x] Multi-client scans that run in threads
+[ ] SIGNAL stop condition (see benchmark/signals.h for one possible direction)
