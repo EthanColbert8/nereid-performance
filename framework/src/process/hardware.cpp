@@ -17,10 +17,11 @@ namespace process {
         // metrics.gpu_mem.reserve(1000);
         metrics.cpu_util.reserve(1000);
         metrics.ram_mb.reserve(1000);
+        metrics.num_processes.reserve(1000);
         metrics.elapsed_sec.reserve(1000);
         metrics.count = 0;
 
-        ProcessCpuSample prev_sample{};
+        ProcessTreeSample prev_sample{};
         ProcessCpuMetrics cpu_metrics{};
 
         // Just gets us valid metrics on first loop iteration, can be skipped
@@ -37,6 +38,7 @@ namespace process {
             if (PollProcessCpuMetrics(context.server_pid, prev_sample, cpu_metrics)) {
                 metrics.cpu_util.push_back(cpu_metrics.cpu_percent);
                 metrics.ram_mb.push_back(static_cast<double>(cpu_metrics.ram_kb) / 1024.0); // Store RAM usage in MB
+                metrics.num_processes.push_back(cpu_metrics.num_processes);
                 metrics.elapsed_sec.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - metrics.start).count());
                 metrics.count++;
             }
@@ -64,15 +66,17 @@ namespace process {
 
         bool cpu_util_ok = metrics.cpu_util.size() == metrics.count;
         bool ram_mb_ok = metrics.ram_mb.size() == metrics.count;
+        bool num_processes_ok = metrics.num_processes.size() == metrics.count;
         bool elapsed_sec_ok = metrics.elapsed_sec.size() == metrics.count;
-        if (!(cpu_util_ok && ram_mb_ok && elapsed_sec_ok)) {
-            logger.error("Metrics data corrupted! Size mismatch: cpu_util=%zu, ram_mb=%zu, elapsed_sec=%zu, recorded count=%d",
-                         metrics.cpu_util.size(), metrics.ram_mb.size(), metrics.elapsed_sec.size(), metrics.count);
+        if (!(cpu_util_ok && ram_mb_ok && num_processes_ok && elapsed_sec_ok)) {
+            logger.error("Metrics data corrupted! Size mismatch: cpu_util=%zu, ram_mb=%zu, num_processes=%zu, elapsed_sec=%zu, recorded count=%d",
+                         metrics.cpu_util.size(), metrics.ram_mb.size(), metrics.num_processes.size(), metrics.elapsed_sec.size(), metrics.count);
         }
 
         nlohmann::json report = nlohmann::json::object();
         report["cpu_util"] = metrics.cpu_util;
         report["ram_mb"] = metrics.ram_mb;
+        report["num_processes"] = metrics.num_processes;
         report["elapsed_sec"] = metrics.elapsed_sec;
         report["start_time"] = std::string(start_time_str);
         return report;

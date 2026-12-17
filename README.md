@@ -4,7 +4,7 @@ This repository is just some collected utilities for measuring the performance o
 
 ## Framework benchmark (`nereid-bench`)
 
-The C++ benchmark in `framework/` sends inference requests to a Nereid server from one or more concurrent clients, as described by a YAML config, and writes a single JSON report. It can launch the server itself (which also lets it record the server process's CPU and memory usage) or connect to one that is already running.
+The C++ benchmark in `framework/` sends inference requests to a Nereid server from one or more concurrent clients, as described by a YAML config, and writes a single JSON report. It can launch the server itself or connect to one that is already running, and records the server's CPU and memory usage (including any child processes it starts) when it launched the server or is given its PID.
 
 ### Building
 
@@ -24,7 +24,12 @@ The first build fetches and compiles gRPC and the other dependencies, which take
 # launch the server, and record its CPU/memory usage in the report
 ./build/nereid-bench ../example_benchmark_config.yaml --launch-server \
 	--server-binary /full/path/to/nereid-server --server-log server.log -o report.json
+
+# connect to a server started elsewhere, and record its CPU/memory usage via its PID
+./build/nereid-bench ../example_benchmark_config.yaml --server-pid "$SERVER_PID" -o report.json
 ```
+
+Usage is measured for the given process together with all of its descendants, so `--server-pid` works with a server run in a container: pass the PID of the launching command (e.g. `$!` after `apptainer run ... &`), whose idle supervisor process adds next to nothing, and the containerized server and any backend subprocesses it starts are counted under it. The PID must be the server's own process or an ancestor of it.
 
 Run `./build/nereid-bench --help` for all options. Every option except `--server-pid` can also be set in the config file; the command line takes precedence.
 
@@ -58,7 +63,7 @@ The report is one JSON file (default `nereid_benchmark_summary.json`):
 | `server` | Server address, name and version |
 | `models` | Each model's resolved spec (dynamic dimensions filled in) |
 | `runs` | One entry per run that was started (see below) |
-| `hardware_metrics` | Server CPU utilization (%) and RAM (MB), sampled every 250 ms, with `elapsed_sec` on the same time base as `*_s`. Only present when the server was launched with `--launch-server`. |
+| `hardware_metrics` | Server CPU utilization (% of one core) and RAM (RSS, MB), sampled every 250 ms and summed over the server process and all of its descendants, with `num_processes` counted in that tree and `elapsed_sec` on the same time base as `*_s`. Memory shared between processes in the tree (such as libraries several of them load) is counted once per process. Only present with `--launch-server` or `--server-pid`. |
 
 Each run has a `name`, `status` and `stages`. Each stage has:
 

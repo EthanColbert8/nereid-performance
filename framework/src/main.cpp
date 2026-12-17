@@ -10,11 +10,14 @@
 #include "utils/timestamp.h"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <signal.h>
+#include <sys/types.h>
 
 #include <nlohmann/json.hpp>
 
@@ -67,7 +70,15 @@ int main(int argc, char* argv[]) {
     server.owned = false;
     server.running = false;
 
+    // Process whose CPU/RAM use (with that of its descendants) is recorded: the launched server, or the
+    // one given by --server-pid. Not monitored if neither.
+    pid_t monitored_pid = -1;
+
     if (settings.launch_server) {
+        if (settings.server_pid > 0) {
+            logger.warning("--server-pid (%d) is ignored with --launch-server; the launched server is monitored instead", settings.server_pid);
+        }
+
         logger.info("Launching server binary \"%s\"", settings.server_binary_path.c_str());
         if (!process::LaunchServer(settings.server_binary_path.c_str(), server, settings.server_log_path.c_str(), logger)) {
             return EXIT_FAILURE;
@@ -76,16 +87,22 @@ int main(int argc, char* argv[]) {
             process::StopServer(server, logger);
             return EXIT_FAILURE;
         }
+        monitored_pid = server.pid;
     }
     else {
+        // Checked before waiting for the server so a wrong PID fails fast. Another user's process exists
+        // but gives EPERM; its /proc stat files are still readable.
+        if (settings.server_pid > 0) {
+            if (kill(settings.server_pid, 0) != 0 && errno == ESRCH) {
+                logger.error("no process with the server PID given (%d)", settings.server_pid);
+                return EXIT_FAILURE;
+            }
+            monitored_pid = settings.server_pid;
+        }
+
         if (!nereid::WaitForServerReady(settings.server_address.c_str(), settings.server_port, STARTUP_TIMEOUT_SECONDS, logger)) {
             process::StopServer(server, logger);
             return EXIT_FAILURE;
-        }
-
-        // TODO (Ethan): check if process exists and set `server.pid` if so
-        if (settings.server_pid > 0) {
-            logger.error("NOT IMPLEMENTED: process monitoring for external processes (server PID %d given)", settings.server_pid);
         }
     }
     logger.info("Server found ready at address \"%s:%d\"", settings.server_address.c_str(), settings.server_port);
@@ -108,13 +125,13 @@ int main(int argc, char* argv[]) {
     utils::FormatTimestamp(reference_timestamp, sizeof(reference_timestamp), reference_wall_time);
 
     // Collect hardware metrics for server process
-    if (server.pid > 0) { // NOTE (Ethan): this condition will change when we allow a PID to be passed in
+    if (monitored_pid > 0) {
         hardware_metrics_context.interval = std::chrono::milliseconds(250); // TODO (Ethan): make this configurable
-        hardware_metrics_context.server_pid = server.pid;
+        hardware_metrics_context.server_pid = monitored_pid;
         hardware_metrics_context.start = reference_time;
         hardware_metrics_context.wall_start = reference_wall_time;
 
-        logger.info("Collecting hardware metrics for server process (PID %d)", server.pid);
+        logger.info("Collecting hardware metrics for server process (PID %d) and its child processes", monitored_pid);
 
         hardware_metrics_thread = std::thread(
             process::ScrapeHardwareMetrics,

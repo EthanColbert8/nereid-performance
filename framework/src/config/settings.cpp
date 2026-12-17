@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <sys/types.h>
 #include <vector>
 #include <string>
@@ -67,8 +68,8 @@ namespace config {
         pid_t server_pid;
         auto* pid_opt = app.add_option(
             "--server-pid", server_pid,
-            "PID of server instance to allow for monitoring of process metrics if not launched"
-        );
+            "PID of an already-running server, to record its CPU and RAM use (together with its child processes); ignored with --launch-server"
+        )->check(CLI::Range(1, std::numeric_limits<pid_t>::max()));
 
         // int num_trials;
         // auto* trials_opt = app.add_option(
