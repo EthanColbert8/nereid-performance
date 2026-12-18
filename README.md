@@ -4,7 +4,7 @@ This repository is just some collected utilities for measuring the performance o
 
 ## Framework benchmark (`nereid-bench`)
 
-The C++ benchmark in `framework/` sends inference requests to a Nereid server from one or more concurrent clients, as described by a YAML config, and writes a single JSON report. It can launch the server itself or connect to one that is already running, and records the server's CPU and memory usage (including any child processes it starts) when it launched the server or is given its PID.
+The C++ benchmark in `framework/` sends inference requests to a Nereid server from one or more concurrent clients, as described by a YAML config, and writes a single JSON report. It can launch the server itself or connect to one that is already running, and records the server's CPU, memory and GPU usage (including any child processes it starts) when it launched the server or is given its PID.
 
 ### Building
 
@@ -14,6 +14,8 @@ cd framework
 ```
 
 The first build fetches and compiles gRPC and the other dependencies, which takes a while; later builds only recompile the benchmark's own sources. The binary is `framework/build/nereid-bench`.
+
+GPU metrics use NVML, the library `nvidia-smi` is built on, which is linked from the system rather than fetched: the build needs a CUDA toolkit (for `nvml.h`; e.g. `module load cuda` on a cluster, or set `CUDAToolkit_ROOT`), and the binary won't start without the NVIDIA driver's `libnvidia-ml.so.1`. If the library loads but NVML can't be initialized (as on a node with no GPU driver running), the benchmark still runs and the report says why GPU metrics are missing.
 
 ### Running
 
@@ -63,7 +65,15 @@ The report is one JSON file (default `nereid_benchmark_summary.json`):
 | `server` | Server address, name and version |
 | `models` | Each model's resolved spec (dynamic dimensions filled in) |
 | `runs` | One entry per run that was started (see below) |
-| `hardware_metrics` | Server CPU utilization (% of one core) and RAM (RSS, MB), sampled every 250 ms and summed over the server process and all of its descendants, with `num_processes` counted in that tree and `elapsed_sec` on the same time base as `*_s`. Memory shared between processes in the tree (such as libraries several of them load) is counted once per process. Only present with `--launch-server` or `--server-pid`. |
+| `hardware_metrics` | Server CPU utilization (% of one core) and RAM (RSS, MB), sampled every 250 ms and summed over the server process and all of its descendants, with `num_processes` counted in that tree and `elapsed_sec` on the same time base as `*_s`. Memory shared between processes in the tree (such as libraries several of them load) is counted once per process. Its `gpu` object has GPU metrics from NVML for the same samples (see below). Only present with `--launch-server` or `--server-pid`. |
+
+`hardware_metrics.gpu` has `available` (whether NVML could be initialized; if not, `error` says why), the NVIDIA `driver_version`, and `devices`: one entry for each GPU this process can see, with its NVML `index` (as `nvidia-smi` numbers it, regardless of `CUDA_VISIBLE_DEVICES`), `name`, `uuid` and `memory_total_mb`, and these series, one value per entry of `elapsed_sec`:
+
+- `mem_mb`: GPU memory held by the server process tree, as `nvidia-smi` reports it per process. This is the CUDA context plus everything allocated, including memory a caching allocator (such as PyTorch's) has reserved but isn't using.
+- `sm_util`: percent of the interval that the tree's kernels were running on the GPU, summed over its processes. A kernel counts however few SMs it occupies, so this is an upper bound on how busy the GPU's compute was, not SM occupancy.
+- `device_mem_used_mb` and `device_util`: the same for the whole GPU, including other users' processes.
+
+The driver samples utilization every 1/6 s to 1 s depending on the GPU, and each value averages the samples it took during that interval; `sm_util` and `device_util` are `null` for an interval in which it took none. Any value is `null` if NVML couldn't be queried for that sample. Processes are matched to the tree by PID, so a server in a container with its own PID namespace won't be matched (Apptainer shares the host's by default).
 
 Each run has a `name`, `status` and `stages`. Each stage has:
 

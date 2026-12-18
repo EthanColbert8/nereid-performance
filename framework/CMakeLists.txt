@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.17) # 3.17 for FindCUDAToolkit
 project(nereid-bench LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -17,6 +17,12 @@ include(FetchGrpc)
 include(FetchJson)
 include(FetchYaml)
 include(FetchHdrHist)
+
+# --- system dependencies ---
+# NVML (GPU metrics) comes from the system: its header ships with the CUDA toolkit, and the library with
+# the NVIDIA driver. If the toolkit only has a stub library, linking against it is fine; the driver's
+# libnvidia-ml.so.1 is the one loaded at run time. Set CUDAToolkit_ROOT if the toolkit isn't found.
+find_package(CUDAToolkit REQUIRED)
 
 # --- proto codegen ---
 set(PROTO_PATH "${CMAKE_CURRENT_SOURCE_DIR}/proto")
@@ -64,4 +70,5 @@ target_link_libraries(nereid-bench PRIVATE
   yaml-cpp
   nlohmann_json::nlohmann_json
   hdr_histogram_static
+  CUDA::nvml
 )
