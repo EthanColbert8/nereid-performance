@@ -139,6 +139,58 @@ def draw_ratio_plot(stage_series, reference_idx, quantity, ylabel, save_path, ti
     plt.close()
     logging.info(f"Saved {save_path}")
 
+def draw_stage_lines(ax, runs, show_steps, label_stages=True):
+    """Mark stage boundaries (dashed, optionally labeled) and step boundaries (dotted) on ax."""
+    # Times in the report share their origin with hardware_metrics.elapsed_sec
+    for run in runs:
+        for stage in run["stages"]:
+            ax.axvline(stage["start_s"], color="#555555", linestyle="--", linewidth=1.5, alpha=0.8)
+            if label_stages:
+                ax.text(
+                    stage["start_s"], 0.985, f" {stage_label(stage)}",
+                    transform=ax.get_xaxis_transform(), ha="left", va="top", fontsize="x-small", color="#333333",
+                )
+
+            if show_steps:
+                for agg in stage["aggregate"]:
+                    if agg is None or agg["start_s"] - stage["start_s"] < 0.5:
+                        continue # skip missing steps, and the first step (it coincides with the stage line)
+                    ax.axvline(agg["start_s"], color="#9c9ca1", linestyle=":", linewidth=1, alpha=0.6)
+
+def boundary_legend_handles(show_steps):
+    handles = [Line2D([], [], color="#555555", linestyle="--", linewidth=1.5, label="Stage start")]
+    if show_steps:
+        handles.append(Line2D([], [], color="#9c9ca1", linestyle=":", linewidth=1, label="Batch size change"))
+    return handles
+
+def finite_max(values):
+    finite = [v for v in values if v is not None and v == v] # v == v is False for NaN
+    return max(finite) if finite else None
+
+def gpus_used_by_server(hardware_metrics):
+    """
+    The GPU entries from hardware_metrics.gpu.devices on which the server held memory at some point.
+    NVML lists every GPU this process could see, which on a shared node can include ones the server never touched.
+    """
+    gpu = hardware_metrics.get("gpu")
+    if not gpu or not gpu.get("available"):
+        if gpu and gpu.get("error"):
+            logging.warning(f"No GPU metrics in report: {gpu['error']}")
+        return []
+
+    used = []
+    for device in gpu.get("devices", []):
+        peak = finite_max(device["mem_mb"])
+        if peak is not None and peak > 0:
+            used.append(device)
+        else:
+            logging.info(f"GPU {device['index']} ({device['name']}) was not used by the server. Not plotting it.")
+    return used
+
+def as_float(values):
+    """Report values with nulls (no sample) as NaN, which matplotlib leaves as gaps."""
+    return [float("nan") if v is None else v for v in values]
+
 def draw_resource_plot(hardware_metrics, runs, save_path, title=None, show_steps=True):
     """
     CPU utilization (left axis) and RAM (right axis) vs. elapsed time, with stage
@@ -162,32 +214,68 @@ def draw_resource_plot(hardware_metrics, runs, save_path, title=None, show_steps
     ax.set_ylim(bottom=0, top=max(cpu) * 1.15 if cpu else None)
     rax.set_ylim(bottom=0, top=max(ram) * 1.15 if ram else None)
 
-    # Times in the report share their origin with hardware_metrics.elapsed_sec
-    for run in runs:
-        for stage in run["stages"]:
-            ax.axvline(stage["start_s"], color="#555555", linestyle="--", linewidth=1.5, alpha=0.8)
-            ax.text(
-                stage["start_s"], 0.985, f" {stage_label(stage)}",
-                transform=ax.get_xaxis_transform(), ha="left", va="top", fontsize="x-small", color="#333333",
-            )
-
-            if show_steps:
-                for agg in stage["aggregate"]:
-                    if agg is None or agg["start_s"] - stage["start_s"] < 0.5:
-                        continue # skip missing steps, and the first step (it coincides with the stage line)
-                    ax.axvline(agg["start_s"], color="#9c9ca1", linestyle=":", linewidth=1, alpha=0.6)
+    draw_stage_lines(ax, runs, show_steps)
 
     handles = [
         Line2D([], [], color=COLORS[0], linewidth=2, label="CPU (left axis)"),
         Line2D([], [], color=COLORS[1], linewidth=2, label="RAM (right axis)"),
-        Line2D([], [], color="#555555", linestyle="--", linewidth=1.5, label="Stage start"),
-    ]
-    if show_steps:
-        handles.append(Line2D([], [], color="#9c9ca1", linestyle=":", linewidth=1, label="Batch size change"))
+    ] + boundary_legend_handles(show_steps)
     ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=len(handles), fontsize="small", frameon=False)
 
     if title is not None:
         ax.set_title(title)
+
+    plt.savefig(save_path, dpi="figure", bbox_inches="tight")
+    plt.close()
+    logging.info(f"Saved {save_path}")
+
+def draw_resource_plot_with_gpus(hardware_metrics, gpus, runs, save_path, title=None, show_steps=True):
+    """
+    Upper panel: server CPU utilization and each GPU's SM utilization by the server.
+    Lower panel: server RAM (RSS) and each GPU's memory held by the server, with each GPU's capacity.
+    Both vs. elapsed time, with stage and step boundaries marked. The host and each GPU keep one
+    color across both panels.
+    """
+    time = hardware_metrics["elapsed_sec"]
+
+    fig, (util_ax, mem_ax) = plt.subplots(
+        2, 1, sharex=True, dpi=100, figsize=(14, 11),
+        gridspec_kw={"height_ratios": [1, 1], "hspace": 0.08},
+    )
+
+    # Host
+    util_ax.plot(time, hardware_metrics["cpu_util"], color=COLORS[0], linewidth=2)
+    mem_ax.plot(time, hardware_metrics["ram_mb"], color=COLORS[0], linewidth=2)
+    handles = [Line2D([], [], color=COLORS[0], linewidth=2, label="Host CPU / RAM")]
+
+    # GPUs
+    for i, device in enumerate(gpus):
+        color = COLORS[(i + 1) % len(COLORS)]
+        util_ax.plot(time, as_float(device["sm_util"]), color=color, linewidth=2)
+        mem_ax.plot(time, as_float(device["mem_mb"]), color=color, linewidth=2)
+        mem_ax.axhline(device["memory_total_mb"], color=color, linestyle="-.", linewidth=1.5, alpha=0.8)
+        handles.append(Line2D([], [], color=color, linewidth=2, label=f"GPU {device['index']} ({device['name']}) SM / memory"))
+    handles.append(Line2D([], [], color="#555555", linestyle="-.", linewidth=1.5, label="GPU memory capacity"))
+    handles += boundary_legend_handles(show_steps)
+
+    util_ax.set_ylabel("Server utilization (%)\nCPU: % of one core", fontsize="small")
+    mem_ax.set_ylabel("Server memory (MB)", fontsize="small")
+    mem_ax.set_xlabel("Elapsed time (s)")
+
+    util_peak = finite_max(hardware_metrics["cpu_util"] + [v for d in gpus for v in d["sm_util"]])
+    mem_peak = finite_max(hardware_metrics["ram_mb"] + [v for d in gpus for v in d["mem_mb"]] + [d["memory_total_mb"] for d in gpus])
+
+    mem_ax.set_xlim(left=0, right=max(time) if time else None)
+    util_ax.set_ylim(bottom=0, top=util_peak * 1.15 if util_peak else None)
+    mem_ax.set_ylim(bottom=0, top=mem_peak * 1.1 if mem_peak else None)
+
+    draw_stage_lines(util_ax, runs, show_steps)
+    draw_stage_lines(mem_ax, runs, show_steps, label_stages=False)
+
+    mem_ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=min(len(handles), 3), fontsize="small", frameon=False)
+
+    if title is not None:
+        util_ax.set_title(title)
 
     plt.savefig(save_path, dpi="figure", bbox_inches="tight")
     plt.close()
@@ -238,11 +326,18 @@ def main(args):
     hardware_metrics = report.get("hardware_metrics")
     if hardware_metrics and hardware_metrics.get("elapsed_sec"):
         logging.info("Plotting resource usage.")
-        draw_resource_plot(
-            hardware_metrics, runs,
-            os.path.join(save_folder, f"resource_usage.{args.img_type}"),
-            title=args.title, show_steps=not args.no_step_lines,
-        )
+        save_path = os.path.join(save_folder, f"resource_usage.{args.img_type}")
+        gpus = gpus_used_by_server(hardware_metrics)
+        if gpus:
+            draw_resource_plot_with_gpus(
+                hardware_metrics, gpus, runs, save_path,
+                title=args.title, show_steps=not args.no_step_lines,
+            )
+        else:
+            draw_resource_plot(
+                hardware_metrics, runs, save_path,
+                title=args.title, show_steps=not args.no_step_lines,
+            )
     else:
         logging.warning("No hardware metrics in report. Skipping resource usage plot.")
 
